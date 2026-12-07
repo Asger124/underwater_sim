@@ -224,7 +224,7 @@ cd ~/RP/underwater_sim
 source /opt/ros/jazzy/setup.bash
 source ros_ws/install/setup.bash
 export PYTHONPATH="$HOME/ardupilot/modules/mavlink:$PYTHONPATH"
-ros2 run stonefish_bluerov2 follower_pi_controller.py
+ros2 run stonefish_bluerov2 follower_pid_controller.py
 ```
 
 The follower reads the AprilTag transform from
