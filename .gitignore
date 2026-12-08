@@ -7,4 +7,3 @@ log/
 __pycache__/
 *.pyc
 ros_ws/stonefish-v1.3-install/
-experiment_bags/
