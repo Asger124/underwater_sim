@@ -62,22 +62,32 @@ def tracking_error(leader, follower):
     exact_sample = follower_times == leader_times[right]
     short_gap = leader_times[right] - leader_times[left] <= MAX_LEADER_GAP_SECONDS
     errors[~(within_recording & (exact_sample | short_gap))] = np.nan
-    return follower_times, errors
+    return follower_times, errors, desired_at_follower, camera_positions
 
 
-def plot_paths(leader, follower, plane, output_dir):
-    fig, ax = plt.subplots()
+def plot_paths(leader, follower, plane, desired_positions, output_dir):
+    """Plot robot paths with desired setpoint overlaid."""
+    fig, ax = plt.subplots(figsize=(10, 8))
     x_column = f"{plane[0]}_m"
     y_column = f"{plane[1]}_m"
+    
     ax.plot([float(row[x_column]) for row in leader],
             [float(row[y_column]) for row in leader], label="Leader")
     ax.plot([float(row[x_column]) for row in follower],
             [float(row[y_column]) for row in follower], label="Follower")
+    
+    # Plot desired setpoint path as dotted line
+    if desired_positions is not None:
+        plane_indices = [ord(c) - ord('x') for c in plane]
+        ax.plot(desired_positions[:, plane_indices[0]],
+                desired_positions[:, plane_indices[1]], 
+                label="Desired setpoint", linestyle='--', linewidth=1)
+    
     ax.set_xlabel(f"World {plane[0]} (m)")
     ax.set_ylabel(f"World {plane[1]} (m)")
-    ax.set_title("Robot centre paths")
+    ax.set_title("Robot paths")
     ax.set_aspect("equal", adjustable="datalim")
-    ax.grid(True)
+    ax.grid(True, alpha=0.3)
     ax.legend()
     fig.tight_layout()
     fig.savefig(output_dir / "paths.png", dpi=150)
@@ -85,18 +95,106 @@ def plot_paths(leader, follower, plane, output_dir):
 
 
 def plot_tracking_error(leader, follower, output_dir):
-    times, errors = tracking_error(leader, follower)
-    if not np.isfinite(errors).any():
+    """Plot tracking error with RMSE calculation."""
+    times, errors, _, _ = tracking_error(leader, follower)
+    
+    valid_errors = errors[np.isfinite(errors)]
+    if len(valid_errors) == 0:
         raise ValueError("No matching leader and follower odometry times")
+    
+    rmse = np.sqrt(np.mean(valid_errors ** 2))
+    
     fig, ax = plt.subplots()
     ax.plot(times, errors)
+    ax.axhline(y=0, color='k', linestyle='-', linewidth=0.5)
     ax.set_xlabel("Time (s)")
-    ax.set_ylabel("Distance from setpoint (m)")
-    ax.set_title("Ground-truth tracking error")
-    ax.grid(True)
+    ax.set_ylabel("Error from setpoint (m)")
+    ax.set_title(f"Tracking error (RMSE: {rmse:.4f} m)")
+    ax.grid(True, alpha=0.3)
     fig.tight_layout()
     fig.savefig(output_dir / "tracking_error.png", dpi=150)
     plt.close(fig)
+
+
+def plot_error_components(leader, follower, output_dir, specific_axis=None):
+    """Plot X, Y, Z error components separately to analyze directional errors.
+    
+    Args:
+        leader: Leader odometry data
+        follower: Follower odometry data
+        output_dir: Output directory for plots
+        specific_axis: If specified (0, 1, or 2 for X, Y, Z), plot only that axis.
+                      If None, plot all three axes.
+    """
+    leader = sorted(leader, key=lambda row: float(row["time_s"]))
+    follower = sorted(follower, key=lambda row: float(row["time_s"]))
+    leader_times = np.array([float(row["time_s"]) for row in leader])
+    follower_times = np.array([float(row["time_s"]) for row in follower])
+
+    desired_offset = TAG_POSITION + FOLLOW_DISTANCE * TAG_OUTWARD_DIRECTION
+    desired_positions = np.array([world_position(row, desired_offset) for row in leader])
+    camera_positions = np.array([world_position(row, CAMERA_POSITION) for row in follower])
+
+    desired_at_follower = np.column_stack([
+        np.interp(follower_times, leader_times, desired_positions[:, axis])
+        for axis in range(3)
+    ])
+    
+    component_errors = desired_at_follower - camera_positions
+    
+    right = np.clip(np.searchsorted(leader_times, follower_times), 0, len(leader_times) - 1)
+    left = np.maximum(right - 1, 0)
+    within_recording = (follower_times >= leader_times[0]) & (follower_times <= leader_times[-1])
+    exact_sample = follower_times == leader_times[right]
+    short_gap = leader_times[right] - leader_times[left] <= MAX_LEADER_GAP_SECONDS
+    valid_mask = within_recording & (exact_sample | short_gap)
+    
+    for axis in range(3):
+        component_errors[~valid_mask, axis] = np.nan
+    
+    axis_names = ['X', 'Y', 'Z']
+    
+    if specific_axis is not None:
+        # Single axis plot
+        fig, ax = plt.subplots()
+        errors = component_errors[:, specific_axis]
+        valid = np.isfinite(errors)
+        
+        rmse = np.sqrt(np.mean(errors[valid] ** 2)) if np.any(valid) else 0
+        
+        ax.plot(follower_times, errors)
+        ax.axhline(y=0, color='k', linestyle='-', linewidth=0.5)
+        ax.set_ylabel(f"{axis_names[specific_axis]} error (m)")
+        ax.set_xlabel("Time (s)")
+        ax.set_title(f"{axis_names[specific_axis]}-axis error (RMSE: {rmse:.4f} m)")
+        ax.grid(True, alpha=0.3)
+        
+        fig.tight_layout()
+        filename = f"error_{axis_names[specific_axis].lower()}.png"
+        fig.savefig(output_dir / filename, dpi=150)
+        plt.close(fig)
+        return filename
+    else:
+        # All three axes in subplots
+        fig, axes = plt.subplots(3, 1)
+        
+        for axis, ax in enumerate(axes):
+            errors = component_errors[:, axis]
+            valid = np.isfinite(errors)
+            
+            rmse = np.sqrt(np.mean(errors[valid] ** 2)) if np.any(valid) else 0
+            
+            ax.plot(follower_times, errors)
+            ax.axhline(y=0, color='k', linestyle='-', linewidth=0.5)
+            ax.set_ylabel(f"{axis_names[axis]} error (m)")
+            ax.set_title(f"{axis_names[axis]}-axis (RMSE: {rmse:.4f} m)")
+            ax.grid(True, alpha=0.3)
+        
+        axes[-1].set_xlabel("Time (s)")
+        fig.tight_layout()
+        fig.savefig(output_dir / "error_components.png", dpi=150)
+        plt.close(fig)
+        return "error_components.png"
 
 
 def plot_detections(detections, output_dir):
@@ -126,6 +224,8 @@ def main():
     parser.add_argument("csv_dir", type=Path, help="Directory containing exported CSV files")
     parser.add_argument("--plane", choices=("xy", "xz", "yz"), default="xy",
                         help="World-coordinate plane for the path plot (default: xy)")
+    parser.add_argument("--error-axis", choices=("x", "y", "z", "all"), default="all",
+                        help="Which axis to plot for error analysis: x, y, z, or all (default: all)")
     args = parser.parse_args()
 
     leader = read_csv(args.csv_dir / "leader.csv")
@@ -134,10 +234,19 @@ def main():
     if not leader or not follower:
         raise ValueError("Both leader.csv and follower.csv must contain odometry data")
 
-    plot_paths(leader, follower, args.plane, args.csv_dir)
+    # Get desired positions for paths plot
+    _, _, desired_positions, _ = tracking_error(leader, follower)
+    
+    plot_paths(leader, follower, args.plane, desired_positions, args.csv_dir)
     plot_tracking_error(leader, follower, args.csv_dir)
+    
+    # Plot error components with optional specific axis
+    axis_map = {"x": 0, "y": 1, "z": 2, "all": None}
+    specific_axis = axis_map[args.error_axis]
+    error_filename = plot_error_components(leader, follower, args.csv_dir, specific_axis)
+    
     plot_detections(detections, args.csv_dir)
-    print(f"Saved paths.png, tracking_error.png and detections.png in {args.csv_dir}")
+    print(f"Saved paths.png, tracking_error.png, {error_filename} and detections.png in {args.csv_dir}")
 
 
 if __name__ == "__main__":

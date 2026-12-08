@@ -36,7 +36,7 @@ def test_tracking_error_uses_camera_and_rotated_leader_offset():
     # At t=1 the desired camera position is (1, -1.4, 0).
     follower = [pose(1, (0.84, -1.3275, -0.15))]
 
-    times, errors = plot_experiment.tracking_error(leader, follower)
+    times, errors, _, _ = plot_experiment.tracking_error(leader, follower)
 
     assert times.tolist() == [1]
     assert errors[0] == pytest.approx(0, abs=1e-12)
@@ -48,13 +48,13 @@ def test_tracking_error_does_not_extrapolate_or_fill_long_gaps():
     leader = [pose(1, (0, 0, 0)), pose(11, (0, 0, 0))]
     follower = [pose(t, (0, 0, 0)) for t in (0, 1, 5, 11, 12)]
 
-    _, errors = plot_experiment.tracking_error(leader, follower)
+    _, errors, _, _ = plot_experiment.tracking_error(leader, follower)
 
     assert np.isnan(errors[[0, 2, 4]]).all()
     assert np.isfinite(errors[[1, 3]]).all()
 
 
-def test_plot_command_creates_three_plots(tmp_path):
+def test_plot_command_creates_plots_with_default_all_axes(tmp_path):
     write_csv(tmp_path / "leader.csv", [pose(0, (1, 0, 0)), pose(2, (2, 0, 0))])
     write_csv(tmp_path / "follower.csv", [pose(1, (0, 0, 0))])
     write_csv(tmp_path / "detections.csv", [
@@ -67,5 +67,22 @@ def test_plot_command_creates_three_plots(tmp_path):
         check=True, env={**os.environ, "MPLBACKEND": "Agg"},
     )
 
-    for name in ("paths.png", "tracking_error.png", "detections.png"):
+    for name in ("paths.png", "tracking_error.png", "error_components.png", "detections.png"):
+        assert (tmp_path / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_plot_command_creates_single_axis_plot(tmp_path):
+    write_csv(tmp_path / "leader.csv", [pose(0, (1, 0, 0)), pose(2, (2, 0, 0))])
+    write_csv(tmp_path / "follower.csv", [pose(1, (0, 0, 0))])
+    write_csv(tmp_path / "detections.csv", [
+        {"time_s": 0.5, "tag_0_detected": 1},
+        {"time_s": 1.5, "tag_0_detected": 0},
+    ])
+
+    subprocess.run(
+        [sys.executable, str(SCRIPT), str(tmp_path), "--error-axis", "x"],
+        check=True, env={**os.environ, "MPLBACKEND": "Agg"},
+    )
+
+    for name in ("paths.png", "tracking_error.png", "error_x.png", "detections.png"):
         assert (tmp_path / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
